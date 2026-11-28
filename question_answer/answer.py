@@ -161,7 +161,7 @@ class PICa_OKVQA:
             system_message = {
                 "role": "system",
                 "content": str(
-                    "You are given {n_shot} examples of image content, a question about the image, and an answer. "
+                    f"You are given {n_shot} examples of image content, a question about the image, and an answer. "
                     + "Given a new set of content and question, "
                     + "you are tasked with coming up with an answer in a similar way to the examples. "
                     + "If the content is not enough to answer the question, "
@@ -182,7 +182,6 @@ class PICa_OKVQA:
                     context_key = self.train_keys[random.randint(0, len(self.train_keys) - 1)]
                 else:
                     context_key = context_key_list[ni]
-                img_context_key = int(context_key.split("<->")[0])
                 while True:  # make sure get context with valid question and answer
                     if (
                         len(self.traincontext_question_dict[context_key]) != 0
@@ -190,19 +189,27 @@ class PICa_OKVQA:
                     ):
                         break
                     context_key = self.train_keys[random.randint(0, len(self.train_keys) - 1)]
-                caption = self.traincontext_caption_dict[img_context_key]
-                question = self.traincontext_question_dict[context_key]
-                answer = self.traincontext_answer_dict[context_key]
-                if type(caption) == list:
-                    caption = caption[0]  # sometimes annotators messed up
-                if type(question) == list:
-                    question = question[0]
-                if type(answer) == list:
-                    answer = answer[0]
+                img_context_key = int(context_key.split("<->")[0])
+                context_caption = self.traincontext_caption_dict[img_context_key]
+                context_question = self.traincontext_question_dict[context_key]
+                context_answer = self.traincontext_answer_dict[context_key]
+                if type(context_caption) == list:
+                    context_caption = context_caption[0]  # sometimes annotators messed up
+                if type(context_question) == list:
+                    context_question = context_question[0]
+                if type(context_answer) == list:
+                    context_answer = context_answer[0]
                 user_message = {
                     "role": "user",
                     "content": str(
-                        "Image content: " + caption + "\n" + "Question: " + question + "\n" + "Answer: " + answer
+                        "Image content: "
+                        + context_caption
+                        + "\n"
+                        + "Question: "
+                        + context_question
+                        + "\n"
+                        + "Answer: "
+                        + context_answer
                     ),
                 }
                 messages.append(user_message)
@@ -238,36 +245,22 @@ class PICa_OKVQA:
         # combined with Q-similairty (image+question)
         lineid = self.valkey2idx[key]
 
-        # Removing validation key from train similarity arrays if needed
-        temp_train_feature = None
-        temp_image_train_feature = None
-        temp_train_idx = None
-
+        # Exclude the validation example from train similarity scores if present
+        excluded_idx = None
         for idx in range(NUM_ORIGINAL_EXAMPLES, NUM_ORIGINAL_EXAMPLES + NUM_ADDED_EXAMPLES):
             question_feature_equal = np.array_equal(self.val_feature[lineid], self.train_feature[idx])
-            image_feature_equal = np.array_equal(self.val_feature[lineid], self.image_train_feature[idx])
+            image_feature_equal = np.array_equal(self.image_val_feature[lineid], self.image_train_feature[idx])
             if question_feature_equal and image_feature_equal:
-                mask = np.ones(len(self.train_feature), dtype=bool)
-                mask[[idx]] = False
-                temp_train_feature = self.train_feature[mask]
-                temp_image_train_feature = self.image_train_feature[mask]
-                temp_train_idx = self.train_idx.pop(str(idx))
+                excluded_idx = idx
                 break
 
-        removed = temp_train_feature is not None and temp_image_train_feature is not None and temp_train_idx is not None
-        if removed:
-            question_similarity: np.ndarray = np.matmul(temp_train_feature, self.val_feature[lineid, :])
-            # end of Q-similairty
-            similarity: np.ndarray = question_similarity + np.matmul(
-                temp_image_train_feature, self.image_val_feature[lineid, :]
-            )
-        else:
-            question_similarity: np.ndarray = np.matmul(self.train_feature, self.val_feature[lineid, :])
-            # end of Q-similairty
-            similarity: np.ndarray = question_similarity + np.matmul(
-                self.image_train_feature, self.image_val_feature[lineid, :]
-            )
-
+        question_similarity: np.ndarray = np.matmul(self.train_feature, self.val_feature[lineid, :])
+        # end of Q-similairty
+        similarity: np.ndarray = question_similarity + np.matmul(
+            self.image_train_feature, self.image_val_feature[lineid, :]
+        )
+        if excluded_idx is not None:
+            similarity[excluded_idx] = -np.inf
         index: np.ndarray = similarity.argsort()[-n:][::-1]
         return [self.train_idx[str(x)] for x in index]
 
@@ -465,6 +458,7 @@ class Pipeline:
             question_str = question
 
         # Generating image tag(s)
+        self.tags = []
         for dic in self.segment(image_pil):
             self.tags.append(dic["label"])
         if not self.tags:
